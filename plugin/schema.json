@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "poll_seconds": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 60,
+      "default": 5,
+      "title": "spotify.config.poll_seconds"
+    }
+  }
+}

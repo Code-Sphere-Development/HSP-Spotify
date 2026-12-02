@@ -1,0 +1,33 @@
+id: spotify
+name: {de: Spotify, en: Spotify}
+version: 0.1.0
+protocol: 1
+executable: plugin-spotify   # built by `make build` (go build .)
+config_schema: schema.json
+translations: i18n
+ui:
+  pages:   # admin-only; the core serves the script only to users who may see the page
+    - id: spotify
+      title: {de: Spotify, en: Spotify}
+      icon: "mdi:spotify"
+      element: spotify-page
+      script: ui/spotify-page.js
+      min: admin
+    - id: add   # opened inside the "Gerät hinzufügen" dialog, not listed next to the overview
+      title: {de: Spotify-Konto hinzufügen, en: Add a Spotify account}
+      icon: "mdi:spotify"
+      element: spotify-add-page
+      script: ui/spotify-page.js
+      min: admin
+  add_device:   # the entry in the central "Gerät hinzufügen" dialog
+    page: add
+    title: {de: Spotify-Konto hinzufügen, en: Add a Spotify account}
+    description: {de: Mit dem eigenen Spotify-Konto anmelden – Wiedergabe, Lautstärke, Wiedergabegeräte und Playlists erscheinen dann als Mediaplayer, en: Sign in with your own Spotify account – playback, volume, playback devices and playlists then appear as a media player}
+    icon: "mdi:spotify"
+  actions:   # all admin-only: they list and remove accounts and run the sign-in
+    - {id: status, min: admin}
+    - {id: refresh, min: admin}
+    - {id: list, min: admin}
+    - {id: remove, min: admin}
+    - {id: begin, min: admin}   # prepares the sign-in: returns the Spotify authorize URL
+    - {id: finish, min: admin}   # takes the pasted address, exchanges the code, stores the refresh token
