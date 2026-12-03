@@ -28,40 +28,14 @@ func pick(locale, de, en string) string {
 
 // capNames are the capability names by key: {de, en}.
 var capNames = map[string][2]string{
-	"player":   {"Wiedergabe", "Playback"},
-	"shuffle":  {"Zufallswiedergabe", "Shuffle"},
-	"repeat":   {"Wiederholen", "Repeat"},
-	"device":   {"Wiedergabegerät", "Playback device"},
-	"playlist": {"Playlist", "Playlist"},
-	"title":    {"Titel", "Title"},
-	"artist":   {"Interpret", "Artist"},
-	"album":    {"Album", "Album"},
-	"progress": {"Position", "Position"},
-	"duration": {"Länge", "Length"},
-	"cover":    {"Cover-URL", "Cover URL"},
-	"product":  {"Abo", "Subscription"},
+	"player":  {"Wiedergabe", "Playback"},
+	"product": {"Abo", "Subscription"},
 }
 
 // capName is the name of the capability with the key.
 func capName(locale, key string) string {
 	n := capNames[key]
 	return pick(locale, n[0], n[1])
-}
-
-// Texts of option values (value_labels), by raw value.
-func repeatLabels(locale string) map[string]string {
-	return map[string]string{
-		"off":     pick(locale, "Aus", "Off"),
-		"context": pick(locale, "Playlist/Album", "Playlist/album"),
-		"track":   pick(locale, "Titel", "Track"),
-	}
-}
-
-func noneLabel(locale string, key string) string {
-	if key == "playlist" {
-		return pick(locale, "Keine Playlist", "No playlist")
-	}
-	return pick(locale, "Kein aktives Gerät", "No active device")
 }
 
 func productLabels(locale string) map[string]string {

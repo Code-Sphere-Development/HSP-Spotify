@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,7 +148,7 @@ func TestLoginStoresAccountAndStartsDevice(t *testing.T) {
 		t.Fatalf("%d runners after restart", len(r2))
 	}
 	r2[0].poll(g.ctx)
-	if out2.value("spotify-alice-title")["value"] != "Song A" {
+	if out2.value("spotify-alice-player")["media_title"] != "Song A" {
 		t.Errorf("after restart: %v", out2.states)
 	}
 }
@@ -275,62 +279,58 @@ func TestPollMapsNowPlaying(t *testing.T) {
 	g.login()
 	g.poll()
 	p := g.out.value("spotify-alice-player")
-	if p["on"] != true || p["playing"] != true || p["title"] != "Song A" || p["artist"] != "Artist 1, Artist 2" ||
-		p["album"] != "Album A" || p["cover_url"] != "https://img/640" || p["progress_ms"] != 61500.0 ||
-		p["duration_ms"] != 200000.0 || p["volume"] != 35.0 || p["device"] != "Kitchen" || p["media_type"] != "track" {
-		t.Errorf("player = %v", p)
-	}
-	checks := map[string]string{
-		"spotify-alice-shuffle":  `{"on":true}`,
-		"spotify-alice-repeat":   `{"option":"context"}`,
-		"spotify-alice-device":   `{"option":"dev1"}`,
-		"spotify-alice-playlist": `{"option":"pl2"}`,
-		"spotify-alice-title":    `{"value":"Song A"}`,
-		"spotify-alice-artist":   `{"value":"Artist 1, Artist 2"}`,
-		"spotify-alice-album":    `{"value":"Album A"}`,
-		"spotify-alice-progress": `{"value":61}`,
-		"spotify-alice-duration": `{"value":200}`,
-		"spotify-alice-product":  `{"value":"premium"}`,
-	}
-	for id, want := range checks {
-		if st := g.out.state(id); st.reported != want || st.avail != pluginsdk.Available {
-			t.Errorf("%s = %+v, want %s", id, st, want)
+	want := map[string]any{"on": true, "playing": true, "media_title": "Song A", "media_artist": "Artist 1, Artist 2",
+		"media_album": "Album A", "position": 61.0, "duration": 200.0, "volume": 35.0, "source": "Kitchen",
+		"shuffle": true, "repeat": "all"}
+	for k, v := range want {
+		if p[k] != v {
+			t.Errorf("player[%s] = %v (%T), want %v", k, p[k], p[k], v)
 		}
+	}
+	for _, old := range []string{"title", "artist", "album", "cover_url", "progress_ms", "duration_ms", "media_type", "device"} {
+		if _, ok := p[old]; ok {
+			t.Errorf("player still reports %s", old)
+		}
+	}
+	// The cover host is not i.scdn.co in the fake: no cover, and nothing but a data URL is ever sent.
+	if _, ok := p["media_image_url"]; ok {
+		t.Errorf("cover from a foreign host: %v", p["media_image_url"])
+	}
+	if st := g.out.state("spotify-alice-product"); st.reported != `{"value":"premium"}` || st.avail != pluginsdk.Available {
+		t.Errorf("product = %+v", st)
 	}
 	dev := g.out.devices["spotify-alice"]
 	if dev.Name != "Spotify – Alice" || dev.Manufacturer != "Spotify" {
 		t.Errorf("device = %+v", dev)
 	}
-	types := map[string]string{}
+	if len(dev.Capabilities) != 2 {
+		t.Fatalf("capabilities = %+v", dev.Capabilities)
+	}
 	for _, c := range dev.Capabilities {
-		types[c.Key] = c.Type
 		if c.ExternalID != "spotify-alice-"+c.Key {
 			t.Errorf("ext id %s", c.ExternalID)
 		}
-	}
-	for k, want := range map[string]string{"player": "media_player", "shuffle": "switch", "repeat": "select", "device": "select",
-		"playlist": "select", "title": "sensor", "progress": "sensor"} {
-		if types[k] != want {
-			t.Errorf("%s is %s", k, types[k])
-		}
-	}
-	for _, c := range dev.Capabilities {
-		if c.Key == "playlist" {
-			opts, _ := c.Attributes["options"].([]string)
-			labels, _ := c.Attributes["value_labels"].(map[string]string)
-			if strings.Join(opts, ",") != "none,pl1,pl2" || labels["pl1"] != "Morning" || labels["none"] != "No playlist" {
-				t.Errorf("playlist attributes = %v", c.Attributes)
+		switch c.Key {
+		case "player":
+			if c.Type != pluginsdk.TypeMediaPlayer || c.Diagnostic || !c.ConfirmsState {
+				t.Errorf("player = %+v", c)
 			}
-		}
-		if c.Key == "device" {
-			opts, _ := c.Attributes["options"].([]string)
-			labels, _ := c.Attributes["value_labels"].(map[string]string)
-			if strings.Join(opts, ",") != "none,dev1,dev2" || labels["dev2"] != "Phone" {
-				t.Errorf("device attributes = %v", c.Attributes)
+			if cmds, _ := c.Attributes["supported_commands"].([]string); strings.Join(cmds, ",") != "shuffle,repeat,select_source,play_media" {
+				t.Errorf("supported_commands = %v", c.Attributes["supported_commands"])
 			}
-		}
-		if (c.Key == "progress" || c.Key == "cover" || c.Key == "product") && !c.Diagnostic {
-			t.Errorf("%s is not diagnostic", c.Key)
+			if src, _ := c.Attributes["source_list"].([]string); strings.Join(src, ",") != "Kitchen,Phone" {
+				t.Errorf("source_list = %v", c.Attributes["source_list"])
+			}
+			ml, _ := c.Attributes["media_list"].([]map[string]any)
+			if len(ml) != 2 || ml[0]["id"] != "spotify:playlist:pl1" || ml[0]["name"] != "Morning" || ml[0]["kind"] != "playlist" || ml[1]["id"] != "spotify:playlist:pl2" {
+				t.Errorf("media_list = %v", c.Attributes["media_list"])
+			}
+		case "product":
+			if c.Type != pluginsdk.TypeSensor || !c.Diagnostic {
+				t.Errorf("product = %+v", c)
+			}
+		default:
+			t.Errorf("unexpected capability %s", c.Key)
 		}
 	}
 	// An unchanged poll sends nothing new.
@@ -342,16 +342,13 @@ func TestPollMapsNowPlaying(t *testing.T) {
 	assertNoSecrets(t, g)
 }
 
-func TestPollEpisodeIdleAndForeignContext(t *testing.T) {
+func TestPollEpisodeIdleAndRepeat(t *testing.T) {
 	g := newRig(t)
 	g.login()
 	g.poll() // 204: no active device
 	p := g.out.value("spotify-alice-player")
-	if p["on"] != false || p["title"] != "" {
+	if p["on"] != false || p["media_title"] != "" || p["source"] != "" || p["repeat"] != "off" || p["shuffle"] != false || p["position"] != 0.0 {
 		t.Errorf("idle player = %v", p)
-	}
-	if st := g.out.state("spotify-alice-device"); st.reported != `{"option":"none"}` || st.avail != pluginsdk.Available {
-		t.Errorf("device = %+v", st)
 	}
 	g.f.mu.Lock()
 	g.f.player = `{"device":{"id":"dev2","name":"Phone","is_active":true,"volume_percent":10},"is_playing":false,"repeat_state":"track",
@@ -361,14 +358,135 @@ func TestPollEpisodeIdleAndForeignContext(t *testing.T) {
 	g.f.mu.Unlock()
 	g.poll()
 	p = g.out.value("spotify-alice-player")
-	if p["title"] != "Episode 7" || p["artist"] != "Pub" || p["album"] != "The Show" || p["cover_url"] != "https://ep/300" || p["media_type"] != "episode" || p["on"] != false {
+	if p["media_title"] != "Episode 7" || p["media_artist"] != "Pub" || p["media_album"] != "The Show" || p["on"] != false ||
+		p["repeat"] != "one" || p["source"] != "Phone" || p["position"] != 1.0 || p["duration"] != 3600.0 {
 		t.Errorf("episode = %v", p)
 	}
-	if g.out.state("spotify-alice-playlist").reported != `{"option":"none"}` {
-		t.Errorf("foreign playlist = %v", g.out.state("spotify-alice-playlist"))
+}
+
+func TestSourceNamesAreUnique(t *testing.T) {
+	g := newRig(t)
+	g.f.devices = []connectDevice{{ID: "a", Name: "Echo"}, {ID: "b", Name: "Echo"}, {ID: "", Name: "Restricted"}, {ID: "c", Name: " "}}
+	g.f.player = `{"device":{"id":"b","name":"Echo","is_active":true},"is_playing":true}`
+	g.login()
+	g.poll()
+	r := g.runner()
+	r.mu.Lock()
+	names, ids := r.sourcesLocked()
+	r.mu.Unlock()
+	if strings.Join(names, "|") != "Echo|Echo (2)|Unnamed device" || ids["Echo"] != "a" || ids["Echo (2)"] != "b" || ids["Unnamed device"] != "c" {
+		t.Errorf("names %v ids %v", names, ids)
 	}
-	if g.out.state("spotify-alice-repeat").reported != `{"option":"track"}` {
-		t.Error("repeat")
+	if p := g.out.value("spotify-alice-player"); p["source"] != "Echo (2)" {
+		t.Errorf("source = %v", p["source"])
+	}
+	if err := g.h.Command(g.ctx, "spotify-alice-player", "select_source", map[string]any{"source": "Echo (2)"}); err != nil {
+		t.Fatal(err)
+	}
+	if cs := g.f.callsTo("PUT", "/me/player"); len(cs) != 1 || cs[0].Body != `{"device_ids":["b"],"play":true}` {
+		t.Errorf("transfer = %+v", cs)
+	}
+}
+
+// Covers are embedded as data URLs, fetched once per track, from the Spotify
+// image host only.
+func TestCoverEmbeddedOnce(t *testing.T) {
+	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0}, make([]byte, 200)...)
+	var mu sync.Mutex
+	hits := map[string]int{}
+	ctype, status := "image/jpeg", 200
+	var body = jpeg
+	img := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		hits[r.URL.Path]++
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the image request carries credentials")
+		}
+		w.Header().Set("Content-Type", ctype)
+		w.WriteHeader(status)
+		w.Write(body)
+	}))
+	defer img.Close()
+	g := newRig(t)
+	g.f.player = strings.NewReplacer("https://img/640", img.URL+"/640", "https://img/300", img.URL+"/300", "https://img/64", img.URL+"/64").Replace(nowPlayingJSON)
+	g.login()
+	r := g.runner()
+	r.cover.allowed = func(u string) bool { return strings.HasPrefix(u, img.URL) }
+	g.poll()
+	want := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpeg)
+	if got := g.out.value("spotify-alice-player")["media_image_url"]; got != want {
+		t.Fatalf("media_image_url = %v", got)
+	}
+	g.poll()
+	g.poll()
+	mu.Lock()
+	if hits["/64"] != 1 || len(hits) != 1 {
+		t.Errorf("fetches %v: the smallest image (64 px) once per track", hits)
+	}
+	mu.Unlock()
+	assertNoSecrets(t, g)
+	// Failures omit the key; they are not retried on every poll.
+	for _, tt := range []struct {
+		name string
+		ct   string
+		st   int
+		body []byte
+	}{
+		{"wrong content type", "text/html", 200, jpeg},
+		{"declared type differs from the content", "image/png", 200, jpeg},
+		{"not an image", "image/jpeg", 200, []byte("<html>")},
+		{"too large", "image/jpeg", 200, append(append([]byte{}, jpeg...), make([]byte, coverMaxBytes)...)},
+		{"error status", "image/jpeg", 500, jpeg},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mu.Lock()
+			ctype, status, body, hits = tt.ct, tt.st, tt.body, map[string]int{}
+			mu.Unlock()
+			g := newRig(t)
+			g.f.player = strings.NewReplacer("https://img/640", img.URL+"/640", "https://img/300", img.URL+"/300", "https://img/64", img.URL+"/64").Replace(nowPlayingJSON)
+			g.login()
+			g.runner().cover.allowed = func(u string) bool { return strings.HasPrefix(u, img.URL) }
+			g.poll()
+			g.poll()
+			if _, ok := g.out.value("spotify-alice-player")["media_image_url"]; ok {
+				t.Error("a bad image was embedded")
+			}
+			if g.out.value("spotify-alice-player")["media_title"] != "Song A" {
+				t.Error("the rest of the state is missing")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if hits["/64"] != 1 {
+				t.Errorf("%d fetches, want 1 (failure is remembered)", hits["/64"])
+			}
+		})
+	}
+}
+
+func TestPickCover(t *testing.T) {
+	ok := func(string) bool { return true }
+	imgs := []image{{"https://i.scdn.co/a", 640}, {"https://i.scdn.co/b", 300}, {"https://i.scdn.co/c", 64}, {"https://i.scdn.co/d", 32}}
+	if got := pickCover(imgs, ok); got != "https://i.scdn.co/c" {
+		t.Errorf("pick = %s", got)
+	}
+	if got := pickCover(imgs[:2], ok); got != "https://i.scdn.co/b" {
+		t.Errorf("pick = %s", got)
+	}
+	if got := pickCover([]image{{"https://i.scdn.co/x", 32}, {"https://i.scdn.co/y", 48}}, ok); got != "https://i.scdn.co/y" {
+		t.Errorf("only small ones: %s", got)
+	}
+	if pickCover(nil, ok) != "" {
+		t.Error("no images")
+	}
+	for u, want := range map[string]bool{
+		"https://i.scdn.co/image/abc": true, "http://i.scdn.co/image/abc": false, "https://evil.example/image": false,
+		"https://i.scdn.co.evil.example/x": false, "https://user:pw@i.scdn.co/x": false, "https://i.scdn.co:444/x": false,
+		"data:image/png;base64,AAAA": false, "//i.scdn.co/x": false, "/relative": false, "": false,
+	} {
+		if coverAllowed(u) != want {
+			t.Errorf("coverAllowed(%q) = %v", u, !want)
+		}
 	}
 }
 
@@ -392,12 +510,14 @@ func TestCommands(t *testing.T) {
 		{"player", "next", nil, "POST", "/me/player/next", nil, ""},
 		{"player", "previous", nil, "POST", "/me/player/previous", nil, ""},
 		{"player", "set_volume", map[string]any{"value": 42.0}, "PUT", "/me/player/volume", map[string]string{"volume_percent": "42"}, ""},
-		{"shuffle", "turn_off", nil, "PUT", "/me/player/shuffle", map[string]string{"state": "false"}, ""},
-		{"shuffle", "turn_on", nil, "PUT", "/me/player/shuffle", map[string]string{"state": "true"}, ""},
-		{"shuffle", "toggle", nil, "PUT", "/me/player/shuffle", map[string]string{"state": "false"}, ""}, // shuffle is on in the state
-		{"repeat", "select_option", map[string]any{"option": "track"}, "PUT", "/me/player/repeat", map[string]string{"state": "track"}, ""},
-		{"device", "select_option", map[string]any{"option": "dev2"}, "PUT", "/me/player", nil, `{"device_ids":["dev2"],"play":true}`},
-		{"playlist", "select_option", map[string]any{"option": "pl1"}, "PUT", "/me/player/play", nil, `{"context_uri":"spotify:playlist:pl1"}`},
+		{"player", "shuffle", map[string]any{"shuffle": false}, "PUT", "/me/player/shuffle", map[string]string{"state": "false"}, ""},
+		{"player", "shuffle", map[string]any{"shuffle": true}, "PUT", "/me/player/shuffle", map[string]string{"state": "true"}, ""},
+		{"player", "repeat", map[string]any{"mode": "off"}, "PUT", "/me/player/repeat", map[string]string{"state": "off"}, ""},
+		{"player", "repeat", map[string]any{"mode": "all"}, "PUT", "/me/player/repeat", map[string]string{"state": "context"}, ""},
+		{"player", "repeat", map[string]any{"mode": "one"}, "PUT", "/me/player/repeat", map[string]string{"state": "track"}, ""},
+		{"player", "select_source", map[string]any{"source": "Phone"}, "PUT", "/me/player", nil, `{"device_ids":["dev2"],"play":true}`},
+		{"player", "play_media", map[string]any{"id": "spotify:playlist:pl1", "kind": "playlist"}, "PUT", "/me/player/play", nil, `{"context_uri":"spotify:playlist:pl1"}`},
+		{"player", "play_media", map[string]any{"id": "spotify:playlist:pl2"}, "PUT", "/me/player/play", nil, `{"context_uri":"spotify:playlist:pl2"}`},
 	}
 	for _, s := range steps {
 		before := len(g.f.callsTo(s.method, s.path))
@@ -433,11 +553,25 @@ func TestCommands(t *testing.T) {
 		{key: "player", name: "set_volume", args: map[string]any{"value": 101.0}},
 		{key: "player", name: "set_volume", args: map[string]any{"value": "loud"}},
 		{key: "player", name: "dance"},
-		{key: "repeat", name: "select_option", args: map[string]any{"option": "forever"}},
-		{key: "device", name: "select_option", args: map[string]any{"option": "none"}},
-		{key: "device", name: "select_option", args: map[string]any{"option": "ghost"}},
-		{key: "playlist", name: "select_option", args: map[string]any{"option": "../../me"}},
-		{key: "title", name: "turn_on"},
+		{key: "player", name: "repeat", args: map[string]any{"mode": "forever"}},
+		{key: "player", name: "repeat", args: map[string]any{"mode": "context"}}, // Spotify's own name, not the core's
+		{key: "player", name: "repeat"},
+		{key: "player", name: "shuffle", args: map[string]any{"shuffle": "yes"}},
+		{key: "player", name: "shuffle"},
+		{key: "player", name: "select_source", args: map[string]any{"source": "ghost"}},
+		{key: "player", name: "select_source", args: map[string]any{"source": "dev2"}}, // an ID is not a name
+		{key: "player", name: "select_source"},
+		{key: "player", name: "play_media", args: map[string]any{"id": "spotify:playlist:ghost"}},
+		{key: "player", name: "play_media", args: map[string]any{"id": "pl1"}},
+		{key: "player", name: "play_media", args: map[string]any{"id": "../../me"}},
+		{key: "player", name: "play_media", args: map[string]any{"id": "spotify:playlist:pl1", "kind": "album"}},
+		{key: "player", name: "mute", args: map[string]any{"muted": true}},
+		{key: "player", name: "send_key", args: map[string]any{"key": "up"}},
+		{key: "product", name: "turn_on"},
+		{key: "shuffle", name: "turn_on"}, // the separate capabilities are gone
+		{key: "repeat", name: "select_option", args: map[string]any{"option": "off"}},
+		{key: "device", name: "select_option", args: map[string]any{"option": "dev1"}},
+		{key: "playlist", name: "select_option", args: map[string]any{"option": "pl1"}},
 	}
 	for _, s := range bad {
 		if err := g.h.Command(g.ctx, cap(s.key), s.name, s.args); err == nil {
@@ -509,8 +643,8 @@ func TestPremiumRequired(t *testing.T) {
 	if st := g2.out.state("spotify-alice-product"); st.reported != `{"value":"free"}` {
 		t.Errorf("product = %v", st)
 	}
-	if st := g2.out.state("spotify-alice-title"); st.reported != `{"value":"Song A"}` {
-		t.Errorf("a free account still shows what plays: %v", st)
+	if g2.out.value("spotify-alice-player")["media_title"] != "Song A" {
+		t.Errorf("a free account still shows what plays: %v", g2.out.state("spotify-alice-player"))
 	}
 	n := g2.f.countCalls()
 	if err := g2.h.Command(g2.ctx, "spotify-alice-player", "play", nil); codeOf(err) != "premium_required" {
@@ -544,8 +678,8 @@ func TestRateLimit(t *testing.T) {
 		t.Errorf("retry after %v", ae.RetryAfter)
 	}
 	// The capabilities stay available with their last state, and no request goes out while blocked.
-	if st := g.out.state("spotify-alice-title"); st.avail != pluginsdk.Available || st.reported != `{"value":"Song A"}` {
-		t.Errorf("title = %+v", st)
+	if st := g.out.state("spotify-alice-player"); st.avail != pluginsdk.Available || g.out.value("spotify-alice-player")["media_title"] != "Song A" {
+		t.Errorf("player = %+v", st)
 	}
 	n := g.f.countCalls()
 	for i := 0; i < 3; i++ {
@@ -614,7 +748,7 @@ func TestTokenRefreshRotationAndExpiry(t *testing.T) {
 	if len(g.f.callsTo("POST", "/api/token")) != before+1 {
 		t.Error("no refresh after 401")
 	}
-	if g.out.state("spotify-alice-title").avail != pluginsdk.Available {
+	if g.out.state("spotify-alice-player").avail != pluginsdk.Available {
 		t.Error("unavailable after a recoverable 401")
 	}
 	assertNoSecrets(t, g)
@@ -656,7 +790,7 @@ func TestRevokedSignInMarksUnavailable(t *testing.T) {
 	g.f.mu.Unlock()
 	g.login()
 	g.poll()
-	if g.out.state("spotify-alice-title").avail != pluginsdk.Available {
+	if g.out.state("spotify-alice-player").avail != pluginsdk.Available {
 		t.Error("still unavailable after the new sign-in")
 	}
 	assertNoSecrets(t, g)
@@ -848,7 +982,7 @@ func TestNamesGermanAndEnglish(t *testing.T) {
 			t.Errorf("%s: %q %q", k, de, en)
 		}
 	}
-	if capName("de-DE", "shuffle") != "Zufallswiedergabe" || capName("fr", "shuffle") != "Zufallswiedergabe" || capName("en", "shuffle") != "Shuffle" {
+	if capName("de-DE", "player") != "Wiedergabe" || capName("fr", "player") != "Wiedergabe" || capName("en", "player") != "Playback" {
 		t.Error("locale handling")
 	}
 	for _, k := range capKeys {
@@ -862,7 +996,7 @@ func TestNamesGermanAndEnglish(t *testing.T) {
 	for _, c := range r.device().Capabilities {
 		names[c.Key] = c.Name
 	}
-	if names["player"] != "Wiedergabe" || names["repeat"] != "Wiederholen" {
+	if names["player"] != "Wiedergabe" || names["product"] != "Abo" {
 		t.Errorf("names = %v", names)
 	}
 }
@@ -886,12 +1020,12 @@ func TestStartIsNonBlockingWithLoop(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if out.value("spotify-alice-title")["value"] == "Song A" {
+		if out.value("spotify-alice-player")["media_title"] == "Song A" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if out.value("spotify-alice-title")["value"] != "Song A" {
+	if out.value("spotify-alice-player")["media_title"] != "Song A" {
 		t.Fatalf("the loop did not report: %v", out.states)
 	}
 	cancel() // clean shutdown: the loop ends

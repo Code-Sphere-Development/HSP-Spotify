@@ -22,7 +22,6 @@ type sink interface {
 }
 
 const (
-	noneOption      = "none" // select value without an active device / playlist
 	devicesEvery    = 30 * time.Second
 	playlistsEvery  = 5 * time.Minute
 	profileEvery    = time.Hour
@@ -31,7 +30,19 @@ const (
 )
 
 // capKeys in the order they are shown.
-var capKeys = []string{"player", "shuffle", "repeat", "device", "playlist", "title", "artist", "album", "progress", "duration", "cover", "product"}
+var capKeys = []string{"player", "product"}
+
+// supportedCommands are the commands of the player beyond the basic ones.
+var supportedCommands = []string{"shuffle", "repeat", "select_source", "play_media"}
+
+// repeatToSpotify and repeatFromSpotify map the repeat modes of the core
+// (off, all, one) to those of Spotify (off, context, track) and back.
+var (
+	repeatToSpotify   = map[string]string{"off": "off", "all": "context", "one": "track"}
+	repeatFromSpotify = map[string]string{"off": "off", "context": "all", "track": "one"}
+)
+
+const playlistURIPrefix = "spotify:playlist:"
 
 // runner serves one Spotify account: it polls the playback state, reports
 // the device and its capabilities and executes commands.
@@ -61,6 +72,8 @@ type runner struct {
 	status      string // "", ok, reauth_required, unreachable, rate_limited
 	sent        map[string]string
 	forceLookup bool
+
+	cover coverCache
 }
 
 func newRunner(a account, api *apiClient, out sink, locale string) *runner {
@@ -108,25 +121,37 @@ func (r *runner) wake() {
 
 // --- device and capabilities ----------------------------------------------------
 
-func (r *runner) optionsLocked() (devIDs, listIDs []string, devLabels, listLabels map[string]string) {
-	devIDs, listIDs = []string{noneOption}, []string{noneOption}
-	devLabels = map[string]string{noneOption: noneLabel(r.locale, "device")}
-	listLabels = map[string]string{noneOption: noneLabel(r.locale, "playlist")}
+// sourcesLocked returns the names of the playback devices (unique, in the
+// order Spotify lists them) and the device ID of every name. Devices
+// without an ID (restricted ones) cannot be addressed and are left out;
+// equal names get a number so that every name resolves to one device.
+func (r *runner) sourcesLocked() (names []string, ids map[string]string) {
+	ids = map[string]string{}
 	for _, d := range r.devs {
-		if d.ID == "" || d.ID == noneOption {
+		if d.ID == "" {
 			continue
 		}
-		devIDs = append(devIDs, d.ID)
-		devLabels[d.ID] = d.Name
+		base := strings.TrimSpace(d.Name)
+		if base == "" {
+			base = pick(r.locale, "Unbenanntes Gerät", "Unnamed device")
+		}
+		name := base
+		for n := 2; ids[name] != ""; n++ {
+			name = fmt.Sprintf("%s (%d)", base, n)
+		}
+		names = append(names, name)
+		ids[name] = d.ID
 	}
+	return names, ids
+}
+
+// mediaListLocked is the list of playlists for play_media.
+func (r *runner) mediaListLocked() []map[string]any {
+	list := make([]map[string]any, 0, len(r.lists))
 	for _, p := range r.lists {
-		if p.ID == noneOption {
-			continue
-		}
-		listIDs = append(listIDs, p.ID)
-		listLabels[p.ID] = p.Name
+		list = append(list, map[string]any{"id": playlistURIPrefix + p.ID, "name": p.Name, "kind": "playlist"})
 	}
-	return
+	return list
 }
 
 func (r *runner) device() pluginsdk.Device {
@@ -137,7 +162,10 @@ func (r *runner) device() pluginsdk.Device {
 
 func (r *runner) deviceLocked() pluginsdk.Device {
 	l := r.locale
-	devIDs, listIDs, devLabels, listLabels := r.optionsLocked()
+	names, _ := r.sourcesLocked()
+	if names == nil {
+		names = []string{}
+	}
 	c := func(key, typ string, diag, confirms bool, attrs map[string]any) pluginsdk.Capability {
 		return pluginsdk.Capability{ExternalID: r.capID(key), Key: key, Name: capName(l, key), Type: typ,
 			Diagnostic: diag, ConfirmsState: confirms, Attributes: attrs}
@@ -149,32 +177,23 @@ func (r *runner) deviceLocked() pluginsdk.Device {
 	return pluginsdk.Device{
 		ExternalID: r.extID(), Name: deviceTitle(l, r.acct.title()), Manufacturer: "Spotify", Model: "Spotify Connect",
 		Capabilities: []pluginsdk.Capability{
-			c("player", pluginsdk.TypeMediaPlayer, false, true, nil),
-			c("shuffle", pluginsdk.TypeSwitch, false, true, nil),
-			c("repeat", pluginsdk.TypeSelect, false, true, map[string]any{"options": []string{"off", "context", "track"}, "value_labels": repeatLabels(l)}),
-			c("device", pluginsdk.TypeSelect, false, true, map[string]any{"options": devIDs, "value_labels": devLabels}),
-			c("playlist", pluginsdk.TypeSelect, false, true, map[string]any{"options": listIDs, "value_labels": listLabels}),
-			c("title", pluginsdk.TypeSensor, false, false, nil),
-			c("artist", pluginsdk.TypeSensor, false, false, nil),
-			c("album", pluginsdk.TypeSensor, false, false, nil),
-			c("progress", pluginsdk.TypeSensor, true, false, map[string]any{"unit": "s"}),
-			c("duration", pluginsdk.TypeSensor, true, false, map[string]any{"unit": "s"}),
-			c("cover", pluginsdk.TypeSensor, true, false, nil),
+			c("player", pluginsdk.TypeMediaPlayer, false, true, map[string]any{
+				"supported_commands": supportedCommands, "source_list": names, "media_list": r.mediaListLocked()}),
 			c("product", pluginsdk.TypeSensor, true, false, map[string]any{"value_labels": productLabels(l)}),
 		},
 	}
 }
 
-func optSignature(devIDs, listIDs []string, devLabels, listLabels map[string]string, product string) string {
-	b, _ := json.Marshal([]any{devIDs, listIDs, devLabels, listLabels, product})
+func optSignature(names []string, ids map[string]string, media []map[string]any, product string) string {
+	b, _ := json.Marshal([]any{names, ids, media, product})
 	return string(b)
 }
 
 // publishDeviceLocked reports the device again if what it offers changed.
 func (r *runner) publishDevice(force bool) {
 	r.mu.Lock()
-	a, b, c, d := r.optionsLocked()
-	sig := optSignature(a, b, c, d, r.product)
+	names, ids := r.sourcesLocked()
+	sig := optSignature(names, ids, r.mediaListLocked(), r.product)
 	if !force && sig == r.published {
 		r.mu.Unlock()
 		return
@@ -202,27 +221,10 @@ func (r *runner) send(key string, avail pluginsdk.Availability, reason string, r
 	_ = r.out.StateWithReason(r.capID(key), avail, reason, reported)
 }
 
-func bestImage(imgs []image) string {
-	best := ""
-	bw := -1
-	for _, im := range imgs {
-		if strings.HasPrefix(im.URL, "https://") && im.Width <= 640 && im.Width > bw {
-			best, bw = im.URL, im.Width
-		}
-	}
-	if best == "" {
-		for _, im := range imgs {
-			if strings.HasPrefix(im.URL, "https://") {
-				return im.URL
-			}
-		}
-	}
-	return best
-}
-
 type nowPlaying struct {
-	kind, title, artist, album, cover string
-	durationMS                        int64
+	kind, title, artist, album string
+	images                     []image
+	durationMS                 int64
 }
 
 func describeItem(ps *playerState) nowPlaying {
@@ -235,9 +237,9 @@ func describeItem(ps *playerState) nowPlaying {
 	switch {
 	case it.Show != nil: // podcast episode
 		n.artist, n.album = it.Show.Publisher, it.Show.Name
-		n.cover = bestImage(it.Images)
-		if n.cover == "" {
-			n.cover = bestImage(it.Show.Images)
+		n.images = it.Images
+		if len(n.images) == 0 {
+			n.images = it.Show.Images
 		}
 	default:
 		names := make([]string, 0, len(it.Artists))
@@ -247,77 +249,55 @@ func describeItem(ps *playerState) nowPlaying {
 		n.artist = strings.Join(names, ", ")
 		if it.Album != nil {
 			n.album = it.Album.Name
-			n.cover = bestImage(it.Album.Images)
+			n.images = it.Album.Images
 		}
 	}
 	return n
 }
 
-func (r *runner) publishStates(ps *playerState) {
+func (r *runner) publishStates(ctx context.Context, ps *playerState) {
 	np := describeItem(ps)
-	player := map[string]any{"on": false, "playing": false, "title": "", "artist": "", "album": "", "cover_url": "",
-		"progress_ms": 0, "duration_ms": 0, "media_type": "", "device": ""}
-	shuffle, repeat, dev := false, "off", noneOption
-	list := noneOption
+	player := map[string]any{"on": false, "playing": false, "shuffle": false, "repeat": "off", "source": "",
+		"media_title": np.title, "media_artist": np.artist, "media_album": np.album, "position": 0, "duration": np.durationMS / 1000}
 	if ps != nil {
 		player["on"], player["playing"] = ps.IsPlaying, ps.IsPlaying
-		player["title"], player["artist"], player["album"], player["cover_url"] = np.title, np.artist, np.album, np.cover
-		player["progress_ms"], player["duration_ms"], player["media_type"] = ps.ProgressMS, np.durationMS, np.kind
-		shuffle = ps.Shuffle
-		if ps.Repeat == "context" || ps.Repeat == "track" {
-			repeat = ps.Repeat
+		player["position"] = ps.ProgressMS / 1000
+		player["shuffle"] = ps.Shuffle
+		if m, ok := repeatFromSpotify[ps.Repeat]; ok {
+			player["repeat"] = m
 		}
 		if d := ps.Device; d != nil {
-			player["device"] = d.Name
+			player["source"] = r.sourceName(d)
 			if d.VolumePercent != nil {
 				player["volume"] = *d.VolumePercent
 			}
-			if d.ID != "" {
-				dev = d.ID
-			}
 		}
-		if c := ps.Context; c != nil && c.Type == "playlist" {
-			if id := strings.TrimPrefix(c.URI, "spotify:playlist:"); id != c.URI && id != "" {
-				list = id
-			}
+		if img := r.coverImage(ctx, np.images); img != "" {
+			player["media_image_url"] = img
 		}
 	}
 	r.mu.Lock()
-	known := map[string]bool{}
-	for _, p := range r.lists {
-		known[p.ID] = true
-	}
-	for _, d := range r.devs {
-		known[d.ID] = true
-	}
 	prod := r.product
 	r.mu.Unlock()
-	if !known[list] {
-		list = noneOption // a playlist of another user or a context not in the list
-	}
-	if !known[dev] {
-		dev = noneOption
-	}
 	if prod == "" {
 		prod = "unknown"
 	}
 	av := pluginsdk.Available
 	r.send("player", av, "", player)
-	r.send("shuffle", av, "", map[string]any{"on": shuffle})
-	r.send("repeat", av, "", map[string]any{"option": repeat})
-	r.send("device", av, "", map[string]any{"option": dev})
-	r.send("playlist", av, "", map[string]any{"option": list})
-	r.send("title", av, "", map[string]any{"value": np.title})
-	r.send("artist", av, "", map[string]any{"value": np.artist})
-	r.send("album", av, "", map[string]any{"value": np.album})
-	var prog int64
-	if ps != nil {
-		prog = ps.ProgressMS / 1000
-	}
-	r.send("progress", av, "", map[string]any{"value": prog})
-	r.send("duration", av, "", map[string]any{"value": np.durationMS / 1000})
-	r.send("cover", av, "", map[string]any{"value": np.cover})
 	r.send("product", av, "", map[string]any{"value": prod})
+}
+
+// sourceName is the name under which the device is offered in source_list.
+func (r *runner) sourceName(d *connectDevice) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	names, ids := r.sourcesLocked()
+	for _, n := range names {
+		if d.ID != "" && ids[n] == d.ID {
+			return n
+		}
+	}
+	return d.Name
 }
 
 func (r *runner) markUnavailable(reason string) {
@@ -402,7 +382,7 @@ func (r *runner) poll(ctx context.Context) (bool, error) {
 	}
 	r.setStatus("ok")
 	r.publishDevice(false)
-	r.publishStates(ps)
+	r.publishStates(ctx, ps)
 	return ps != nil && ps.IsPlaying, nil
 }
 
@@ -542,15 +522,6 @@ func (r *runner) isPlaying() (playing, known bool) {
 	return r.cur != nil && r.cur.IsPlaying, r.havePlayer
 }
 
-func (r *runner) knownID(list []string, id string) bool {
-	for _, v := range list {
-		if v == id {
-			return true
-		}
-	}
-	return false
-}
-
 // command executes a command of one of the capabilities; the state is read
 // again afterwards.
 func (r *runner) command(ctx context.Context, extCapID, name string, args map[string]any) error {
@@ -569,7 +540,7 @@ func (r *runner) command(ctx context.Context, extCapID, name string, args map[st
 		return toSDKError(err)
 	}
 	r.mu.Lock()
-	r.forceLookup = key == "device" || key == "playlist"
+	r.forceLookup = key == "player" && (name == "select_source" || name == "play_media")
 	r.mu.Unlock()
 	select {
 	case <-time.After(r.settle):
@@ -609,48 +580,45 @@ func (r *runner) execute(ctx context.Context, key, name string, args map[string]
 				return &apiError{Code: "volume_unsupported", Msg: "this device cannot change its volume"}
 			}
 			return r.api.setVolume(ctx, v)
-		}
-	case "shuffle":
-		switch name {
-		case "turn_on", "turn_off", "toggle":
-			on := name == "turn_on"
-			if name == "toggle" {
-				r.mu.Lock()
-				on = !(r.cur != nil && r.cur.Shuffle)
-				r.mu.Unlock()
+		case "shuffle":
+			on, ok := args["shuffle"].(bool)
+			if !ok {
+				return bad("shuffle must be true or false")
 			}
 			return r.api.setShuffle(ctx, on)
-		}
-	case "repeat":
-		if name == "select_option" {
-			o, _ := args["option"].(string)
-			if o != "off" && o != "context" && o != "track" {
-				return bad("repeat must be off, context or track")
+		case "repeat":
+			mode, _ := args["mode"].(string)
+			state, ok := repeatToSpotify[mode]
+			if !ok {
+				return bad("repeat must be off, all or one")
 			}
-			return r.api.setRepeat(ctx, o)
-		}
-	case "device":
-		if name == "select_option" {
-			o, _ := args["option"].(string)
+			return r.api.setRepeat(ctx, state)
+		case "select_source":
+			src, _ := args["source"].(string)
 			r.mu.Lock()
-			devIDs, _, _, _ := r.optionsLocked()
+			_, ids := r.sourcesLocked()
 			r.mu.Unlock()
-			if o == noneOption || !r.knownID(devIDs, o) {
+			id, ok := ids[src]
+			if !ok {
 				return bad("unknown device")
 			}
 			playing, _ := r.isPlaying()
-			return r.api.transfer(ctx, o, playing)
-		}
-	case "playlist":
-		if name == "select_option" {
-			o, _ := args["option"].(string)
+			return r.api.transfer(ctx, id, playing)
+		case "play_media":
+			id, _ := args["id"].(string)
+			if kind, _ := args["kind"].(string); kind != "" && kind != "playlist" {
+				return bad("only playlists can be played")
+			}
 			r.mu.Lock()
-			_, listIDs, _, _ := r.optionsLocked()
+			known := false
+			for _, p := range r.lists {
+				known = known || playlistURIPrefix+p.ID == id
+			}
 			r.mu.Unlock()
-			if o == noneOption || !r.knownID(listIDs, o) {
+			if !known {
 				return bad("unknown playlist")
 			}
-			return r.playOn(ctx, "spotify:playlist:"+o)
+			return r.playOn(ctx, id)
 		}
 	default:
 		return pluginsdk.Errorf("unsupported", "%s has no commands", key)
