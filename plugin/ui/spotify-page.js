@@ -210,8 +210,9 @@ if (!customElements.get('spotify-page')) customElements.define('spotify-page', S
 /**
  * The "Gerät hinzufügen" dialog. No <form>: the sandbox frame does not allow
  * submitting, so the buttons and Enter call the steps directly. The address
- * cannot be opened by a script in the sandbox: it is shown as a link and as a
- * selectable text field with a copy button.
+ * is opened with window.smarthome.openExternal (a link with target=_blank does
+ * not work in the sandbox); it stays visible as a read-only field with a copy
+ * button, also for cores without openExternal.
  */
 class SpotifyAddPage extends HTMLElement {
   clientId = '';
@@ -223,6 +224,7 @@ class SpotifyAddPage extends HTMLElement {
   busy = false;
   message = null;
   clientError = '';
+  openNote = '';
 
   async connectedCallback() {
     this.attachShadow({ mode: 'open' });
@@ -271,7 +273,9 @@ class SpotifyAddPage extends HTMLElement {
   }
 
   stepTwo() {
-    const link = el('a', { href: this.authorizeUrl, target: '_blank', rel: 'noopener noreferrer', textContent: tr('spotify.add.open_link') });
+    const canOpen = !!(window.smarthome && typeof window.smarthome.openExternal === 'function');
+    const openBtn = canOpen ? button(tr('spotify.add.open_link'), () => this.openAuthorize(), 'primary') : null;
+    const openNote = el('span', { className: 'error', role: 'status', textContent: this.openNote });
     const urlField = el('input', { id: 'f-url', type: 'text', value: this.authorizeUrl, readOnly: true });
     urlField.addEventListener('focus', () => urlField.select());
     const copyNote = el('span', { className: 'ok', role: 'status' });
@@ -286,16 +290,31 @@ class SpotifyAddPage extends HTMLElement {
     const paste = this.input('f-redirect', this.pasted, (v) => { this.pasted = v; }, () => this.finish(), { placeholder: `${this.redirectUri}?code=…&state=…` });
     return [
       el('h3', { textContent: tr('spotify.add.step2') }),
-      el('p', { className: 'meta', textContent: tr('spotify.add.open_hint') }),
-      el('p', {}, link),
+      el('p', { className: 'meta', textContent: tr(canOpen ? 'spotify.add.open_hint' : 'spotify.add.open_manual') }),
+      ...(canOpen ? [el('div', { className: 'row' }, openBtn, openNote)] : []),
       el('label', { className: 'field', htmlFor: 'f-url' }, el('span', { className: 'meta', textContent: tr('spotify.add.url_label') }), urlField),
       el('div', { className: 'row' }, copy, copyNote),
       el('h3', { textContent: tr('spotify.add.step3') }),
       el('p', { className: 'meta', textContent: tr('spotify.add.paste_hint', { uri: this.redirectUri }) }),
       el('label', { className: 'field', htmlFor: 'f-redirect' }, el('span', { className: 'meta', textContent: tr('spotify.add.redirect_url') }), paste),
       el('div', { className: 'row' }, this.busyButton('spotify.add.submit', 'spotify.add.busy', () => this.finish()),
-        button(tr('spotify.add.restart'), () => { this.step = 1; this.session = ''; this.authorizeUrl = ''; this.pasted = ''; this.message = null; this.render(); }))
+        button(tr('spotify.add.restart'), () => { this.step = 1; this.session = ''; this.authorizeUrl = ''; this.openNote = ''; this.pasted = ''; this.message = null; this.render(); }))
     ];
+  }
+
+  /** Opens the sign-in address in a new tab (the core asks the user first). */
+  async openAuthorize() {
+    this.openNote = '';
+    try {
+      const r = await window.smarthome.openExternal(this.authorizeUrl);
+      if (!r || r.opened === false) this.openNote = tr('spotify.add.open_declined');
+    } catch (e) {
+      const code = e && e.code ? String(e.code) : '';
+      if (code === 'gesture_required') this.openNote = tr('spotify.add.open_gesture_required');
+      else if (code === 'rate_limited') this.openNote = tr('spotify.add.open_rate_limited');
+      else this.openNote = tr('spotify.add.open_failed');
+    }
+    this.render();
   }
 
   async begin() {
@@ -341,6 +360,7 @@ class SpotifyAddPage extends HTMLElement {
       this.step = 1;
       this.session = '';
       this.authorizeUrl = '';
+      this.openNote = '';
       this.pasted = '';
     } catch (e) {
       this.message = { kind: 'error', text: errorText(e) };
