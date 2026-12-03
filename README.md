@@ -2,7 +2,7 @@
 
 Spotify-Plugin für HomeSphere. Es verbindet ein oder mehrere Spotify-Konten über die offizielle Web API und zeigt sie als Mediaplayer:
 Was gerade läuft, Wiedergabe steuern, Lautstärke, Zufallswiedergabe, Wiederholen, Wiedergabegerät (Spotify Connect) und Playlists.
-Plugin-ID: `spotify`.
+Plugin-ID: `spotify`. Voraussetzung: HomeSphere ab 0.8.3 (neue Mediaplayer-Befehle).
 
 ## Was es kann
 
@@ -10,19 +10,27 @@ Je Konto legt das Plugin ein Gerät „Spotify – <Kontoname>“ an:
 
 | Funktion | Art | Hinweis |
 |---|---|---|
-| **Wiedergabe** | Mediaplayer | Befehle: Wiedergabe/Pause, `turn_on` (fortsetzen), `turn_off` (Pause), Weiter, Zurück, Lautstärke. Zustand: spielt, Titel, Interpret, Album, Cover-URL (`cover_url`), Position/Länge in ms, Lautstärke, aktives Gerät |
-| **Zufallswiedergabe** | Schalter | |
-| **Wiederholen** | Auswahl | Aus / Playlist-Album / Titel |
-| **Wiedergabegerät** | Auswahl | die Spotify-Connect-Geräte des Kontos; Auswählen überträgt die Wiedergabe |
-| **Playlist** | Auswahl | die eigenen Playlists (bis 200); Auswählen startet die Wiedergabe |
-| **Titel, Interpret, Album** | Textsensoren | auch für Podcast-Folgen (Interpret = Herausgeber, Album = Sendung) |
-| Position, Länge, Cover-URL, Abo | Sensoren, Diagnose | standardmäßig deaktiviert |
+| **Wiedergabe** | Mediaplayer | Befehle: Wiedergabe/Pause, `turn_on` (fortsetzen), `turn_off` (Pause), Weiter, Zurück, Lautstärke, `shuffle`, `repeat` (`off`/`all`/`one`), `select_source`, `play_media` |
+| Abo | Sensor, Diagnose | Premium / Kostenlos; standardmäßig deaktiviert |
 
-Die Namen folgen der Systemsprache (de/en). Ohne aktives Gerät stehen die Auswahlen auf „Kein aktives Gerät“/„Keine Playlist“; Wiedergabe
-startet dann auf dem zuletzt bekannten bzw. ersten Connect-Gerät. Mehrere Konten sind möglich.
+Alles andere läuft über den Mediaplayer „Wiedergabe“:
 
-Der Mediaplayer-Schalter „an“ bedeutet „spielt gerade“. Suchen/Spulen, Warteschlange und „Lieblingssongs“ kennt der HomeSphere-Kern für
-Mediaplayer nicht (siehe Grenzen).
+- **Zustand:** `on`/`playing`, `media_title`, `media_artist`, `media_album` (bei Podcast-Folgen: Herausgeber und Sendung), `position` und
+  `duration` in Sekunden, `volume`, `shuffle`, `repeat` (`off`/`all`/`one`; Spotify: `off`/`context`/`track`) und `source`.
+- **Quelle (`select_source`):** `source_list` enthält die Namen der Spotify-Connect-Geräte; das Plugin ordnet den Namen der Geräte-ID zu und
+  überträgt die Wiedergabe. Gleiche Namen werden nummeriert („Echo“, „Echo (2)“). `source` ist das aktive Gerät.
+- **Medien (`play_media`):** `media_list` enthält die eigenen Playlists (bis 200, Art `playlist`, ID = Playlist-URI); Auswählen startet die
+  Wiedergabe. Andere IDs lehnt das Plugin ab.
+- **Titelbild (`media_image_url`):** Der Kern zeigt nur eingebettete Bilder. Das Plugin lädt deshalb das kleinste Bild ab 64 px von
+  `i.scdn.co` (nur https, mit Zeitlimit, höchstens 100 KB, Inhaltstyp JPEG/PNG/WebP geprüft) und liefert es als `data:`-URL. Pro Titel wird
+  einmal geladen; bei einem Fehler fehlt das Bild (neuer Versuch frühestens nach 2 Minuten).
+
+Die Namen folgen der Systemsprache (de/en). Ohne aktives Gerät ist `source` leer; Wiedergabe startet dann auf dem zuletzt bekannten bzw. ersten
+Connect-Gerät. Mehrere Konten sind möglich. Die frühere Aufteilung in einzelne Fähigkeiten (Zufallswiedergabe, Wiederholen, Wiedergabegerät,
+Playlist, Titel/Interpret/Album/Position/Länge/Cover) entfällt ab Version 0.2.0.
+
+Der Mediaplayer-Schalter „an“ bedeutet „spielt gerade“. Stumm schalten und Tasten gibt es bei Spotify nicht; Suchen/Spulen, Warteschlange und
+„Lieblingssongs“ kennt der HomeSphere-Kern für Mediaplayer nicht (siehe Grenzen).
 
 ## Einrichtung
 
@@ -64,8 +72,9 @@ und bietet „Entfernen“.
 - Steuerbefehle verlangen Spotify Premium. Kostenlose Konten zeigen nur an; Befehle antworten mit „Premium nötig“.
 - Abgelaufene/widerrufene Anmeldung: Fähigkeiten „nicht verfügbar“ (Grund: neue Anmeldung nötig) – Konto erneut verbinden.
 - Spotify nicht erreichbar: „nicht verfügbar“, eine Warnung pro Zustandswechsel.
-- Die Plugin-Seiten laufen in einer Sandbox ohne Popups: der Anmelde-Link lässt sich dort womöglich nicht direkt öffnen. Deshalb gibt es das
-  Kopierfeld mit der Adresse; im Zweifel die Adresse von Hand in den Browser einfügen.
+- Die Plugin-Seiten laufen in einer Sandbox ohne Popups: der Anmelde-Link wird per Schaltfläche über `window.smarthome.openExternal` geöffnet
+  (HomeSphere fragt vorher nach). Die Adresse bleibt zusätzlich als Kopierfeld sichtbar; bei zu vielen Versuchen oder älterem Kern ohne
+  `openExternal` die Adresse von Hand in den Browser einfügen.
 - Nicht abgebildet, weil der Kern es für Mediaplayer nicht kennt: Suchen/Spulen, Warteschlange, Lieblingssongs, Medienwahl außerhalb der Playlists.
 
 ## Geprüft und angenommen
@@ -73,11 +82,11 @@ und bietet „Entfernen“.
 Geprüft per Tests gegen lokale Fakes (kein echter Spotify-Zugriff): PKCE-Vektor (RFC 7636), Anmeldung inkl. Fehlerfälle, Token-Erneuerung und
 -Rotation, 401/429/Ausfall, alle Befehle, Mehrkonten, Persistenz, Texte de/en, Sandbox-Regeln der Seite.
 **Nicht gegen das echte Spotify getestet:** Aufbau der API-Antworten und Fehlerformate (nach der öffentlichen Dokumentation nachgebaut), der
-echte Anmeldeablauf im Browser, das Verhalten der Sandbox-Frames mit externen Links und die Spotify-Ratenlimits.
+echte Anmeldeablauf im Browser, das Verhalten von `openExternal` im Browser, die Bildgrößen und Inhaltstypen von `i.scdn.co` und die Spotify-Ratenlimits.
 
 ## Docker
 
-Kein Netzwerkzugriff außer ausgehendem HTTPS zu `accounts.spotify.com` und `api.spotify.com`; kein Host-Netzwerk nötig.
+Kein Netzwerkzugriff außer ausgehendem HTTPS zu `accounts.spotify.com`, `api.spotify.com` und `i.scdn.co` (Titelbilder); kein Host-Netzwerk nötig.
 
 ## Installation
 
@@ -88,4 +97,4 @@ In HomeSphere unter **Verwaltung → Erweiterungen → Plugins → Von GitHub in
 ## Entwicklung
 
 `make build`, `make test`, `make check SMARTHOME=<pfad>/smarthome`, `make package`. Das SDK kommt per `replace` in einer lokalen `go.work`
-(nicht eingecheckt); der Release-Workflow baut gegen HomeSphere `v0.8.2`.
+(nicht eingecheckt); der Release-Workflow baut gegen HomeSphere `v0.8.3`.

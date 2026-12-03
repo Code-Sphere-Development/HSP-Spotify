@@ -54,7 +54,7 @@ func TestManifest(t *testing.T) {
 			got[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	want := map[string]string{"id": "spotify", "name": "{de: Spotify, en: Spotify}", "version": "0.1.0", "protocol": "1",
+	want := map[string]string{"id": "spotify", "name": "{de: Spotify, en: Spotify}", "version": "0.2.0", "protocol": "1",
 		"executable": "plugin-spotify", "config_schema": "schema.json", "translations": "i18n"}
 	for k, v := range want {
 		if got[k] != v {
@@ -274,6 +274,19 @@ func TestPageWorksInSandbox(t *testing.T) {
 	for _, c := range regexp.MustCompile(`call\('(\w+)'`).FindAllStringSubmatch(js, -1) {
 		if !strings.Contains(string(manifest), "{id: "+c[1]+", min: admin}") {
 			t.Errorf("page calls action %q, which the manifest does not declare", c[1])
+		}
+	}
+	// The sign-in address is opened with openExternal (a link with target=_blank does not work in the
+	// sandbox), guarded for cores without it, and stays visible as read-only text.
+	for _, want := range []string{"window.smarthome.openExternal(", "typeof window.smarthome.openExternal === 'function'",
+		"gesture_required", "rate_limited", "readOnly: true"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"target: '_blank'", "target=\"_blank\"", "el('a'", "href:"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("page uses %q", bad)
 		}
 	}
 	// The page never shows or sends the pasted address anywhere but to the plugin.

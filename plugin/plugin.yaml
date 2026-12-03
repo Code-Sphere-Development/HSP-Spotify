@@ -1,6 +1,6 @@
 id: spotify
 name: {de: Spotify, en: Spotify}
-version: 0.1.0
+version: 0.2.0
 protocol: 1
 executable: plugin-spotify   # built by `make build` (go build .)
 config_schema: schema.json
