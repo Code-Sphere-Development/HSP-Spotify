@@ -98,3 +98,7 @@ In HomeSphere unter **Verwaltung → Erweiterungen → Plugins → Von GitHub in
 
 `make build`, `make test`, `make check SMARTHOME=<pfad>/smarthome`, `make package`. Das SDK kommt per `replace` in einer lokalen `go.work`
 (nicht eingecheckt); der Release-Workflow baut gegen HomeSphere `v0.8.3`.
+
+## Logo
+
+Das Logo (`plugin/ui/logo.svg`) stammt von [Simple Icons](https://simpleicons.org) (CC0). Die Marke gehört ihrem jeweiligen Inhaber; die Nutzung des Logos bedeutet keine Verbindung zum Inhaber.
