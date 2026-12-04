@@ -1,7 +1,7 @@
 id: spotify
 name: {de: Spotify, en: Spotify}
 logo: ui/logo.svg   # Simple Icons (CC0), Marke des jeweiligen Inhabers
-version: 0.2.0
+version: 0.2.1
 protocol: 1
 executable: plugin-spotify   # built by `make build` (go build .)
 config_schema: schema.json

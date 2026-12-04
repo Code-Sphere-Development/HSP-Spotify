@@ -54,7 +54,7 @@ func TestManifest(t *testing.T) {
 			got[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	want := map[string]string{"id": "spotify", "name": "{de: Spotify, en: Spotify}", "version": "0.2.0", "protocol": "1",
+	want := map[string]string{"id": "spotify", "name": "{de: Spotify, en: Spotify}", "version": "0.2.1", "protocol": "1",
 		"executable": "plugin-spotify", "config_schema": "schema.json", "translations": "i18n"}
 	for k, v := range want {
 		if got[k] != v {
